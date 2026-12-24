@@ -1,0 +1,47 @@
+# Notifolders
+
+Notifolders groups notifications from chosen apps into collapsible folders in the Android notification shade. It is an LSPosed module plus companion app for Android (built and tested against Android 17 / SystemUI, LSPosed API 102).
+
+## Features
+
+- **Folder rows in the shade** — assigned app notifications appear inside their folder, including folders that currently contain only one notification.
+- **Mixed-app folders with app labels** — each child notification shows its app name above the title.
+- **Per-folder transparency** — 0–100% transparency per folder; expanding a partly transparent folder makes it solid while open and restores the fade on collapse.
+- **Silent / keep-running folder** — optional folder that holds background keepalive notifications from assigned apps, leaving alert-like notifications (calls, alarms, reminders, phone-ring alerts) outside it.
+- **Custom folder order** — reorder folders with ▲/▼ in Notifolders; the shade follows the configured order immediately.
+- **Empty folders stay out of the shade** — folders with no notifications do not occupy space.
+
+## Requirements
+
+- Rooted Android device with LSPosed (API 102) and the **com.android.systemui** scope enabled for Notifolders.
+- Notification access granted to Notifolders.
+- Notification permission for Notifolders so folder rows and anchors can be posted.
+
+## Build
+
+The project is plain Java (no Gradle). Requirements: Android SDK build-tools (`aapt2`, `d8`, `apksigner`), JDK 17 (`javac --release 8`), and the Android 36 `android.jar`.
+
+```bash
+./build.sh
+```
+
+The signed APK is written to `build/app.apk`.
+
+## Install
+
+1. Install the APK and open **Notifolders**.
+2. Grant notification access and allow notifications.
+3. Enable the module in LSPosed, scope it to **System UI** (`com.android.systemui`), and restart System UI.
+4. Create folders, add apps, and optionally set transparency or a silent/keep-running folder.
+
+## Project layout
+
+- `java/com/buddyapps/notifolders/ModuleMain.java` — SystemUI hooking: folder grouping, app-label decoration, transparency, and folder ordering.
+- `SummaryService.java`, `Summaries.java` — maintains folder summary notifications from active notifications.
+- `FolderStore.java`, `ConfigProvider.java` — ordered folder configuration persistence and read-only provider for the SystemUI module.
+- `MainActivity.java`, `FolderActivity.java`, `AppPickerActivity.java` — companion app UI.
+- `apk-extra/META-INF/xposed/` — LSPosed module metadata (`minApiVersion=101`, `targetApiVersion=102`, scope `com.android.systemui`).
+
+## Notes
+
+The module does not clear or remove user notifications; folder grouping is implemented in SystemUI by mapping assigned apps' notifications into folder summary groups.
