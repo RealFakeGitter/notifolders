@@ -13,6 +13,7 @@ Notifolders groups notifications from chosen apps into collapsible folders in th
 - **Silent / keep-running folder** — optional folder that holds background keepalive notifications from assigned apps, leaving alert-like notifications (calls, alarms, reminders, phone-ring alerts) outside it.
 - **Custom folder order** — reorder folders with ▲/▼ in Notifolders; the shade follows the configured order immediately.
 - **Empty folders stay out of the shade** — folders with no visible notifications do not occupy space.
+- **Backup and restore** — save all folders, app assignments, transparency, Silent-folder and ordering settings to a JSON file and restore them later via the system file picker.
 
 ## Requirements
 
@@ -46,6 +47,22 @@ The signed APK is written to `build/app.apk`.
 - `apk-extra/META-INF/xposed/` — LSPosed module metadata (`minApiVersion=101`, `targetApiVersion=102`, scope `com.android.systemui`).
 
 ## Changelog
+
+### 1.49 (versionCode 50)
+
+- Fixed the **Restart System UI** button by registering the module's restart receiver once System UI's context is ready.
+
+### 1.48 (versionCode 49)
+
+- **Restart System UI** now asks the Xposed module inside System UI to restart itself (no root prompt needed).
+
+### 1.47 (versionCode 48)
+
+- Added a **Restart System UI** button in Notifolders (with confirmation) to reload the module and folder rows quickly.
+
+### 1.46 (versionCode 47)
+
+- Added **Back up** and **Restore backup** buttons in Notifolders (JSON backup file via Android's file picker; restore replaces current folders after confirmation).
 
 ### 1.45 (versionCode 46)
 

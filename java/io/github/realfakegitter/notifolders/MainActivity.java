@@ -8,6 +8,7 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
@@ -21,9 +22,17 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 public class MainActivity extends Activity {
+    private static final int REQ_BACKUP_SAVE = 301;
+    private static final int REQ_BACKUP_RESTORE = 302;
+    private static final int MAX_BACKUP_BYTES = 1024 * 1024;
+
     private LinearLayout content;
     private LinearLayout folderBox;
     private TextView accessNote;
@@ -93,6 +102,38 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         nflp.topMargin = dp(12);
         content.addView(newFolder, nflp);
+
+        LinearLayout backupRow = new LinearLayout(this);
+        backupRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams brlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        brlp.topMargin = dp(2);
+        Button backupButton = new Button(this);
+        backupButton.setText("Back up");
+        backupButton.setContentDescription("Create backup file");
+        backupButton.setOnClickListener(v -> startBackupSave());
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        blp.rightMargin = dp(4);
+        backupRow.addView(backupButton, blp);
+        Button restoreButton = new Button(this);
+        restoreButton.setText("Restore backup");
+        restoreButton.setContentDescription("Restore folders from backup file");
+        restoreButton.setOnClickListener(v -> startBackupRestore());
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        rlp.leftMargin = dp(4);
+        backupRow.addView(restoreButton, rlp);
+        content.addView(backupRow, brlp);
+
+        Button restartButton = new Button(this);
+        restartButton.setText("Restart System UI");
+        restartButton.setContentDescription("Restart System UI");
+        restartButton.setOnClickListener(v -> confirmRestartSystemUi());
+        LinearLayout.LayoutParams syslp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        syslp.topMargin = dp(4);
+        content.addView(restartButton, syslp);
 
         folderBox = new LinearLayout(this);
         folderBox.setOrientation(LinearLayout.VERTICAL);
@@ -278,6 +319,122 @@ public class MainActivity extends Activity {
                     FolderStore.save(this, folders);
                     SummaryService.refreshFromUi(this);
                     refreshUi();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void confirmRestartSystemUi() {
+        new AlertDialog.Builder(this)
+                .setTitle("Restart System UI?")
+                .setMessage("The notification shade will disappear briefly and come back. Your notifications stay.")
+                .setPositiveButton("Restart", (d, w) -> restartSystemUi())
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void restartSystemUi() {
+        try {
+            Intent i = new Intent("io.github.realfakegitter.notifolders.ACTION_RESTART_SYSUI");
+            i.setPackage("com.android.systemui");
+            sendBroadcast(i);
+            Toast.makeText(this, "Restarting System UI…", Toast.LENGTH_SHORT).show();
+        } catch (Throwable t) {
+            Toast.makeText(this, "Could not ask System UI to restart", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void startBackupSave() {
+        try {
+            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("application/json");
+            i.putExtra(Intent.EXTRA_TITLE, "notifolders-backup.json");
+            startActivityForResult(i, REQ_BACKUP_SAVE);
+        } catch (Throwable t) {
+            Toast.makeText(this, "Could not open file picker: " + t, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void startBackupRestore() {
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("*/*");
+            i.putExtra(Intent.EXTRA_MIME_TYPES,
+                    new String[]{"application/json", "text/plain", "application/octet-stream"});
+            startActivityForResult(i, REQ_BACKUP_RESTORE);
+        } catch (Throwable t) {
+            Toast.makeText(this, "Could not open file picker: " + t, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        if (requestCode == REQ_BACKUP_SAVE) {
+            saveBackup(uri);
+        } else if (requestCode == REQ_BACKUP_RESTORE) {
+            loadBackup(uri);
+        }
+    }
+
+    private void saveBackup(Uri uri) {
+        OutputStream out = null;
+        try {
+            out = getContentResolver().openOutputStream(uri, "w");
+            if (out == null) throw new Exception("Could not open the chosen file");
+            out.write(FolderStore.backupJson(this).getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            Toast.makeText(this, "Backup saved", Toast.LENGTH_SHORT).show();
+        } catch (Throwable t) {
+            Toast.makeText(this, "Backup failed: " + t, Toast.LENGTH_LONG).show();
+        } finally {
+            if (out != null) try { out.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void loadBackup(Uri uri) {
+        String text;
+        try {
+            InputStream in = getContentResolver().openInputStream(uri);
+            if (in == null) throw new Exception("Could not open the chosen file");
+            try {
+                ByteArrayOutputStream buf = new ByteArrayOutputStream();
+                byte[] chunk = new byte[8192];
+                int n;
+                while ((n = in.read(chunk)) != -1) {
+                    if (buf.size() + n > MAX_BACKUP_BYTES) throw new Exception("Backup file is too large");
+                    buf.write(chunk, 0, n);
+                }
+                text = new String(buf.toByteArray(), StandardCharsets.UTF_8);
+            } finally {
+                in.close();
+            }
+        } catch (Throwable t) {
+            Toast.makeText(this, "Could not read backup: " + t.getMessage(), Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        final List<FolderStore.Folder> restored;
+        try {
+            restored = FolderStore.parseBackup(text);
+        } catch (Throwable t) {
+            Toast.makeText(this, "Not a valid Notifolders backup file", Toast.LENGTH_LONG).show();
+            return;
+        }
+        int current = FolderStore.load(this).size();
+        new AlertDialog.Builder(this)
+                .setTitle("Restore backup?")
+                .setMessage("Replace your " + current + " current folder(s) with "
+                        + restored.size() + " folder(s) from the backup?")
+                .setPositiveButton("Restore", (d, w) -> {
+                    FolderStore.save(this, restored);
+                    SummaryService.refreshFromUi(this);
+                    refreshUi();
+                    Toast.makeText(this, "Folders restored", Toast.LENGTH_SHORT).show();
                 })
                 .setNegativeButton("Cancel", null)
                 .show();

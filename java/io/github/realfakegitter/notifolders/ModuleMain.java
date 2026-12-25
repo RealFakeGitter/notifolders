@@ -2,7 +2,10 @@ package io.github.realfakegitter.notifolders;
 
 import android.app.Notification;
 import android.content.res.ColorStateList;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.database.Cursor;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -54,6 +57,7 @@ public class ModuleMain extends XposedModule {
     private static final String EXTRA_DEMOTED = PKG + ".DEMOTED";
     private static final String EXTRA_ANCHOR = PKG + ".ANCHOR";
     private static final String CONFIG_URI = "content://io.github.realfakegitter.notifolders.config";
+    private static final String ACTION_RESTART_SYSUI = "io.github.realfakegitter.notifolders.ACTION_RESTART_SYSUI";
     private static final String GROUP_PREFIX = "nf:";
     private static final String SYSTEMUI = "com.android.systemui";
     private static final String LABEL_TAG = "nf_app_label";
@@ -100,6 +104,7 @@ public class ModuleMain extends XposedModule {
             new ConcurrentHashMap<>();
 
     private volatile boolean installed;
+    private volatile boolean restartReceiverRegistered;
 
     @Override
     public void onModuleLoaded(XposedModuleInterface.ModuleLoadedParam param) {
@@ -546,6 +551,39 @@ public class ModuleMain extends XposedModule {
         log(Log.INFO, TAG, "hook installation done");
     }
 
+    // Registered once a SystemUI Context is available (see refreshConfig).
+    private void ensureRestartReceiver(Context ctx) {
+        if (ctx == null || restartReceiverRegistered) return;
+        synchronized (this) {
+            if (restartReceiverRegistered) return;
+            try {
+                BroadcastReceiver restart = new BroadcastReceiver() {
+                    @Override
+                    public void onReceive(Context context, Intent intent) {
+                        log(Log.INFO, TAG, "restart SystemUI requested by app");
+                        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                            try {
+                                android.os.Process.killProcess(android.os.Process.myPid());
+                            } catch (Throwable t) {
+                                System.exit(0);
+                            }
+                        }, 150);
+                    }
+                };
+                IntentFilter filter = new IntentFilter(ACTION_RESTART_SYSUI);
+                if (android.os.Build.VERSION.SDK_INT >= 33) {
+                    ctx.registerReceiver(restart, filter, Context.RECEIVER_EXPORTED);
+                } else {
+                    ctx.registerReceiver(restart, filter);
+                }
+                restartReceiverRegistered = true;
+                log(Log.INFO, TAG, "registered SystemUI restart receiver");
+            } catch (Throwable t) {
+                log(Log.WARN, TAG, "SystemUI restart receiver failed", t);
+            }
+        }
+    }
+
     // ---------------------------------------------------------------------------------------
     // Folder configuration (authoritative copy from the Notifolders app's ConfigProvider)
     // ---------------------------------------------------------------------------------------
@@ -590,6 +628,7 @@ public class ModuleMain extends XposedModule {
         synchronized (configLock) {
             Context ctx = getSysContext();
             if (ctx == null) return false;
+            ensureRestartReceiver(ctx);
             Cursor c = null;
             try {
                 c = ctx.getContentResolver().query(Uri.parse(CONFIG_URI), null, null, null, null);
