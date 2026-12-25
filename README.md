@@ -48,6 +48,14 @@ The signed APK is written to `build/app.apk`.
 
 ## Changelog
 
+### 1.51 (versionCode 52)
+
+- Re-applied the folder label height after SystemUI's `updateLimits()` so expanded folder children no longer clip long text.
+
+### 1.50 (versionCode 51)
+
+- Fixed clipped second text lines in folder notifications: rows now reserve extra height for the app-name label.
+
 ### 1.49 (versionCode 50)
 
 - Fixed the **Restart System UI** button by registering the module's restart receiver once System UI's context is ready.

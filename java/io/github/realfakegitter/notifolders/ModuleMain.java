@@ -396,6 +396,8 @@ public class ModuleMain extends XposedModule {
                     "com.android.systemui.statusbar.notification.row.NotificationContentView", false, cl);
             int hooked = 0;
             for (String name : new String[]{"setContractedChild", "setExpandedChild", "setHeadsUpChild"}) {
+                final int kind = name.equals("setContractedChild") ? 0
+                        : (name.equals("setExpandedChild") ? 1 : 2);
                 for (Method m : ncv.getDeclaredMethods()) {
                     if (!m.getName().equals(name) || m.getParameterTypes().length != 1
                             || m.getParameterTypes()[0] != View.class) continue;
@@ -403,7 +405,7 @@ public class ModuleMain extends XposedModule {
                         Object res = chain.proceed();
                         try {
                             View child = (View) chain.getArg(0);
-                            if (child != null) decorateChild(chain.getThisObject(), child);
+                            if (child != null) decorateChild(chain.getThisObject(), child, kind);
                         } catch (Throwable ignored) {
                         }
                         return res;
@@ -413,6 +415,7 @@ public class ModuleMain extends XposedModule {
                 }
             }
             if (hooked == 0) log(Log.WARN, TAG, "no NotificationContentView child setter hooked");
+
         } catch (Throwable t) {
             log(Log.WARN, TAG, "child app name hook failed: " + t);
         }
@@ -444,6 +447,26 @@ public class ModuleMain extends XposedModule {
             if (hooked == 0) log(Log.WARN, TAG, "no row update method hooked (transparency)");
         } catch (Throwable t) {
             log(Log.WARN, TAG, "row transparency hook failed: " + t);
+        }
+        // Give contracted/expanded/heads-up views enough vertical room for the app-name
+        // label we add above a folder child; otherwise SystemUI's fixed collapsed height
+        // clips the second text line of some notifications. updateLimits() resets the
+        // content view's height fields, so re-apply our extra after it runs.
+        try {
+            Class<?> enr = Class.forName(
+                    "com.android.systemui.statusbar.notification.row.ExpandableNotificationRow", false, cl);
+            Method updateLimits = enr.getDeclaredMethod("updateLimits");
+            hook(updateLimits).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object res = chain.proceed();
+                try {
+                    applyExtraHeightsToRow(chain.getThisObject());
+                } catch (Throwable ignored) {
+                }
+                return res;
+            });
+            log(Log.INFO, TAG, "hooked ExpandableNotificationRow.updateLimits (label height)");
+        } catch (Throwable t) {
+            log(Log.WARN, TAG, "updateLimits height hook failed: " + t);
         }
         try {
             Class<?> nbv = Class.forName(
@@ -1017,7 +1040,114 @@ public class ModuleMain extends XposedModule {
         return Math.max(0, offset);
     }
 
-    private void decorateChild(Object ncv, View child) {
+    private final Map<Object, int[]> labelExtraHeights =
+            Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
+    private static final String[] EXTRA_HEIGHT_FIELDS = {
+            "mSmallHeight", "mNotificationMaxHeight", "mHeadsUpHeight"
+    };
+
+    private static int intField(Object o, String name) {
+        if (o == null) return 0;
+        try {
+            Field f = findField(o.getClass(), name);
+            if (f == null) return 0;
+            f.setAccessible(true);
+            return f.getInt(o);
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static void addIntField(Object o, String name, int delta) {
+        if (o == null || delta == 0) return;
+        try {
+            Field f = findField(o.getClass(), name);
+            if (f == null) return;
+            f.setAccessible(true);
+            f.setInt(o, f.getInt(o) + delta);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private boolean isFolderChildSbn(StatusBarNotification sbn) {
+        if (sbn == null || PKG.equals(sbn.getPackageName())) return false;
+        if (!configLoaded) refreshConfig();
+        return mappedKey(sbn) != null;
+    }
+
+    private void setLabelExtraHeight(Object ncv, int kind, int extra) {
+        if (ncv == null || kind < 0 || kind >= EXTRA_HEIGHT_FIELDS.length) return;
+        int[] extras = labelExtraHeights.get(ncv);
+        if (extras == null) {
+            if (extra <= 0) return;
+            extras = new int[EXTRA_HEIGHT_FIELDS.length];
+            labelExtraHeights.put(ncv, extras);
+        }
+        synchronized (extras) {
+            int old = extras[kind];
+            if (old == extra) return;
+            extras[kind] = extra;
+            addIntField(ncv, EXTRA_HEIGHT_FIELDS[kind], extra - old);
+        }
+    }
+
+    private void applyExtraLabelHeights(Object ncv) {
+        if (ncv == null) return;
+        Object row = getField(ncv, "mContainingNotification");
+        StatusBarNotification sbn = rowSbn(row);
+        if (!isFolderChildSbn(sbn)) {
+            // setHeights just reset the fields to SystemUI's base values, so only drop the
+            // stored extras here without subtracting them again.
+            labelExtraHeights.remove(ncv);
+            return;
+        }
+        int[] extras = labelExtraHeights.get(ncv);
+        if (extras == null) return;
+        synchronized (extras) {
+            for (int k = 0; k < extras.length; k++) {
+                if (extras[k] > 0) addIntField(ncv, EXTRA_HEIGHT_FIELDS[k], extras[k]);
+            }
+        }
+    }
+
+    private void clearLabel(Object ncv, View child, int kind) {
+        try {
+            ViewGroup col = null;
+            if (idColumn > 0) {
+                View v = child.findViewById(idColumn);
+                if (v instanceof ViewGroup) col = (ViewGroup) v;
+            }
+            if (col == null && idMainColumn > 0) {
+                View v = child.findViewById(idMainColumn);
+                if (v instanceof ViewGroup) col = (ViewGroup) v;
+            }
+            if (col != null) {
+                for (int i = col.getChildCount() - 1; i >= 0; i--) {
+                    if (LABEL_TAG.equals(col.getChildAt(i).getTag())) col.removeViewAt(i);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        setLabelExtraHeight(ncv, kind, 0);
+    }
+
+    private void applyExtraHeightsToRow(Object row) {
+        if (row == null) return;
+        Object layouts = getField(row, "mLayouts");
+        if (layouts instanceof Object[]) {
+            for (Object l : (Object[]) layouts) {
+                if (l != null) applyExtraLabelHeights(l);
+            }
+            return;
+        }
+        Object layout = getField(row, "mPrivateLayout");
+        if (layout != null) applyExtraLabelHeights(layout);
+        layout = getField(row, "mPublicLayout");
+        if (layout != null) applyExtraLabelHeights(layout);
+    }
+
+    private void decorateChild(Object ncv, View child, int kind) {
         Object row = getField(ncv, "mContainingNotification");
         if (row == null) return;
         // Android 17's ExpandableNotificationRow has no getEntry(); it exposes its entry
@@ -1030,7 +1160,10 @@ public class ModuleMain extends XposedModule {
             return;
         }
         if (!configLoaded) refreshConfig();
-        if (mappedKey(sbn) == null) return;
+        if (mappedKey(sbn) == null) {
+            clearLabel(ncv, child, kind);
+            return;
+        }
 
         Context ctx = child.getContext();
         ensureIds(ctx);
@@ -1070,7 +1203,10 @@ public class ModuleMain extends XposedModule {
         }
 
         CharSequence appName = loadAppName(sbn.getNotification(), ctx);
-        if (appName == null || appName.length() == 0) return;
+        if (appName == null || appName.length() == 0) {
+            setLabelExtraHeight(ncv, kind, 0);
+            return;
+        }
 
         TextView ref = idAppName > 0 ? child.findViewById(idAppName) : null;
         // Always use our own label for notifications inside folders: the native app-name view is
@@ -1123,6 +1259,21 @@ public class ModuleMain extends XposedModule {
             lp = mlp;
         }
         col.addView(label, 0, lp);
+        try {
+            int width = col.getWidth();
+            if (width <= 0) width = ctx.getResources().getDisplayMetrics().widthPixels;
+            int widthSpec = View.MeasureSpec.makeMeasureSpec(Math.max(1, width - offset),
+                    View.MeasureSpec.AT_MOST);
+            label.measure(widthSpec, View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            int labelHeight = label.getMeasuredHeight();
+            int bottomMargin = 0;
+            if (lp instanceof ViewGroup.MarginLayoutParams) {
+                bottomMargin = ((ViewGroup.MarginLayoutParams) lp).bottomMargin;
+            }
+            int extra = labelHeight + bottomMargin;
+            if (extra > 0) setLabelExtraHeight(ncv, kind, extra);
+        } catch (Throwable ignored) {
+        }
         if (loggedDecorate.add("ok:" + sbn.getPackageName() + ":" + child.getClass().getSimpleName()
                 + ":" + col.getClass().getSimpleName() + ":" + appName)) {
             log(Log.INFO, TAG, "decorated child " + sbn.getPackageName() + " as '" + appName
