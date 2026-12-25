@@ -1,4 +1,4 @@
-package com.buddyapps.notifolders;
+package io.github.realfakegitter.notifolders;
 
 import android.content.ContentProvider;
 import android.content.ContentValues;
@@ -17,7 +17,7 @@ import java.util.Set;
 
 /** Read-only view of the folder configuration for the SystemUI module. */
 public class ConfigProvider extends ContentProvider {
-    public static final String AUTHORITY = "com.buddyapps.notifolders.config";
+    public static final String AUTHORITY = "io.github.realfakegitter.notifolders.config";
 
     @Override
     public boolean onCreate() {

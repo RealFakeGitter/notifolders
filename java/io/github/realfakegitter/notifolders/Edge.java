@@ -1,4 +1,4 @@
-package com.buddyapps.notifolders;
+package io.github.realfakegitter.notifolders;
 
 import android.graphics.Insets;
 import android.os.Build;

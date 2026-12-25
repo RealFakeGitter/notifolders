@@ -1,4 +1,4 @@
-package com.buddyapps.notifolders;
+package io.github.realfakegitter.notifolders;
 
 import android.content.BroadcastReceiver;
 import android.content.Context;

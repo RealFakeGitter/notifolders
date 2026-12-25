@@ -1,6 +1,9 @@
 # Notifolders
 
-Notifolders groups notifications from chosen apps into collapsible folders in the Android notification shade. It is an LSPosed module plus companion app for Android (built and tested against Android 17 / SystemUI, LSPosed API 102).
+Notifolders groups notifications from chosen apps into collapsible folders in the Android notification shade. It is an LSPosed module plus companion app for Android (built and tested against Android 17 / SystemUI, libxposed API 102).
+
+- Package: `io.github.realfakegitter.notifolders`
+- Source: https://github.com/RealFakeGitter/notifolders
 
 ## Features
 
@@ -9,7 +12,7 @@ Notifolders groups notifications from chosen apps into collapsible folders in th
 - **Per-folder transparency** — 0–100% transparency per folder; expanding a partly transparent folder makes it solid while open and restores the fade on collapse.
 - **Silent / keep-running folder** — optional folder that holds background keepalive notifications from assigned apps, leaving alert-like notifications (calls, alarms, reminders, phone-ring alerts) outside it.
 - **Custom folder order** — reorder folders with ▲/▼ in Notifolders; the shade follows the configured order immediately.
-- **Empty folders stay out of the shade** — folders with no notifications do not occupy space.
+- **Empty folders stay out of the shade** — folders with no visible notifications do not occupy space.
 
 ## Requirements
 
@@ -31,16 +34,27 @@ The signed APK is written to `build/app.apk`.
 
 1. Install the APK and open **Notifolders**.
 2. Grant notification access and allow notifications.
-3. Enable the module in LSPosed, scope it to **System UI** (`com.android.systemui`), and restart System UI.
+3. Enable the module in LSPosed/Vector, scope it to **System UI** (`com.android.systemui`), and restart System UI.
 4. Create folders, add apps, and optionally set transparency or a silent/keep-running folder.
 
 ## Project layout
 
-- `java/com/buddyapps/notifolders/ModuleMain.java` — SystemUI hooking: folder grouping, app-label decoration, transparency, and folder ordering.
+- `java/io/github/realfakegitter/notifolders/ModuleMain.java` — SystemUI hooking: folder grouping, app-label decoration, transparency, and folder ordering.
 - `SummaryService.java`, `Summaries.java` — maintains folder summary notifications from active notifications.
 - `FolderStore.java`, `ConfigProvider.java` — ordered folder configuration persistence and read-only provider for the SystemUI module.
 - `MainActivity.java`, `FolderActivity.java`, `AppPickerActivity.java` — companion app UI.
 - `apk-extra/META-INF/xposed/` — LSPosed module metadata (`minApiVersion=101`, `targetApiVersion=102`, scope `com.android.systemui`).
+
+## Changelog
+
+### 1.45 (versionCode 46)
+
+- Renamed application ID to `io.github.realfakegitter.notifolders` for the Xposed Modules Repo.
+- Folder summaries no longer stay visible when the only notification from an assigned app is a background keepalive routed to the Silent folder.
+
+### 1.44 (versionCode 45)
+
+- Initial public release: folder grouping, app labels, per-folder transparency, silent/keep-running folder, custom folder order, and live folder sorting in SystemUI.
 
 ## Notes
 

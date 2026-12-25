@@ -1,4 +1,4 @@
-package com.buddyapps.notifolders;
+package io.github.realfakegitter.notifolders;
 
 import android.app.Notification;
 import android.content.res.ColorStateList;
@@ -46,14 +46,14 @@ import io.github.libxposed.api.XposedModuleInterface;
  */
 public class ModuleMain extends XposedModule {
     private static final String TAG = "Notifolders";
-    private static final String PKG = "com.buddyapps.notifolders";
+    private static final String PKG = "io.github.realfakegitter.notifolders";
     private static final String EXTRA_PKGS = PKG + ".PKGS";
     private static final String EXTRA_FOLDER_NAME = PKG + ".FOLDER_NAME";
     private static final String EXTRA_FOLDER_ID = PKG + ".FOLDER_ID";
     private static final String EXTRA_SUMMARY = PKG + ".SUMMARY";
     private static final String EXTRA_DEMOTED = PKG + ".DEMOTED";
     private static final String EXTRA_ANCHOR = PKG + ".ANCHOR";
-    private static final String CONFIG_URI = "content://com.buddyapps.notifolders.config";
+    private static final String CONFIG_URI = "content://io.github.realfakegitter.notifolders.config";
     private static final String GROUP_PREFIX = "nf:";
     private static final String SYSTEMUI = "com.android.systemui";
     private static final String LABEL_TAG = "nf_app_label";

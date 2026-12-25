@@ -1,4 +1,4 @@
-package com.buddyapps.notifolders;
+package io.github.realfakegitter.notifolders;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -21,14 +21,14 @@ import java.util.Set;
  * (its group key becomes the group key of every notification in the folder).
  */
 public final class Summaries {
-    public static final String EXTRA_PKGS = "com.buddyapps.notifolders.PKGS";
-    public static final String EXTRA_FOLDER_NAME = "com.buddyapps.notifolders.FOLDER_NAME";
-    public static final String EXTRA_SILENT_ONLY = "com.buddyapps.notifolders.SILENT_ONLY";
-    public static final String EXTRA_TRANSPARENCY = "com.buddyapps.notifolders.TRANSPARENCY";
-    public static final String EXTRA_ANCHOR = "com.buddyapps.notifolders.ANCHOR";
-    public static final String EXTRA_FOLDER_ID = "com.buddyapps.notifolders.FOLDER_ID";
-    public static final String EXTRA_SUMMARY = "com.buddyapps.notifolders.SUMMARY";
-    public static final String EXTRA_EMPTY = "com.buddyapps.notifolders.EMPTY";
+    public static final String EXTRA_PKGS = "io.github.realfakegitter.notifolders.PKGS";
+    public static final String EXTRA_FOLDER_NAME = "io.github.realfakegitter.notifolders.FOLDER_NAME";
+    public static final String EXTRA_SILENT_ONLY = "io.github.realfakegitter.notifolders.SILENT_ONLY";
+    public static final String EXTRA_TRANSPARENCY = "io.github.realfakegitter.notifolders.TRANSPARENCY";
+    public static final String EXTRA_ANCHOR = "io.github.realfakegitter.notifolders.ANCHOR";
+    public static final String EXTRA_FOLDER_ID = "io.github.realfakegitter.notifolders.FOLDER_ID";
+    public static final String EXTRA_SUMMARY = "io.github.realfakegitter.notifolders.SUMMARY";
+    public static final String EXTRA_EMPTY = "io.github.realfakegitter.notifolders.EMPTY";
     public static final String ANCHOR_TAG_PREFIX = "nf-anchor:";
     public static final int ANCHOR_COUNT = 3;
     public static final String CHANNEL_ID = "folders";
@@ -43,11 +43,7 @@ public final class Summaries {
 
     private Summaries() {}
 
-    public static synchronized void refresh(Context ctx, Collection<String> activePkgs) {
-        refresh(ctx, activePkgs, activePkgs);
-    }
-
-    public static synchronized void refresh(Context ctx, Collection<String> activePkgs, Collection<String> silentPkgs) {
+    public static synchronized void refresh(Context ctx, Collection<String> normalPkgs, Collection<String> silentPkgs) {
         Context app = ctx.getApplicationContext();
         NotificationManager nm = (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
@@ -61,8 +57,12 @@ public final class Summaries {
             nm.cancel("0|" + pkg + "|g:Aggregate_SilentSection", 0);
         }
         List<FolderStore.Folder> folders = FolderStore.load(app);
-        Set<String> active = new HashSet<>(activePkgs);
+        Set<String> normal = new HashSet<>(normalPkgs);
         Set<String> silent = new HashSet<>(silentPkgs);
+        boolean hasSilentFolder = false;
+        for (FolderStore.Folder f : folders) {
+            if (f.silentOnly) { hasSilentFolder = true; break; }
+        }
 
         Set<String> liveFolderIds = new HashSet<>();
         for (FolderStore.Folder f : folders) {
@@ -79,8 +79,14 @@ public final class Summaries {
             }
             List<String> inFolder = new ArrayList<>();
             for (String pkg : assigned) {
-                boolean has = active.contains(pkg);
-                if (has && f.silentOnly) has = silent.contains(pkg);
+                boolean has;
+                if (f.silentOnly) {
+                    has = silent.contains(pkg);
+                } else {
+                    // Keepalive notifications are moved to the silent folder by the module when
+                    // one exists, so they must not keep a normal folder summary alive on their own.
+                    has = normal.contains(pkg) || (!hasSilentFolder && silent.contains(pkg));
+                }
                 if (has) inFolder.add(pkg);
             }
             int count = inFolder.size();

@@ -1,4 +1,4 @@
-package com.buddyapps.notifolders;
+package io.github.realfakegitter.notifolders;
 
 import android.content.Context;
 import android.os.Handler;
@@ -13,7 +13,7 @@ import java.util.Set;
 /** Watches all notifications and keeps the folder summaries in sync. */
 public class SummaryService extends NotificationListenerService {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private static volatile Set<String> lastActive = Collections.emptySet();
+    private static volatile Set<String> lastActiveNormal = Collections.emptySet();
     private static volatile boolean connected = false;
     private static volatile SummaryService instance = null;
 
@@ -91,8 +91,7 @@ public class SummaryService extends NotificationListenerService {
 
     private void recompute() {
         ActiveState st = activeState();
-        lastActive = st.all;
-        Summaries.refresh(this, st.all, st.silent);
+        Summaries.refresh(this, st.normal, st.silent);
     }
 
     /** Called by the UI after folder definitions changed. */
@@ -102,17 +101,16 @@ public class SummaryService extends NotificationListenerService {
             // Ask the live listener directly, so a fresh app process (empty lastActive) still
             // posts folder summaries right away.
             ActiveState st = s.activeState();
-            lastActive = st.all;
-            Summaries.refresh(ctx, st.all, st.silent);
+            Summaries.refresh(ctx, st.normal, st.silent);
         } else {
-            Summaries.refresh(ctx, lastActive, lastActiveSilent);
+            Summaries.refresh(ctx, lastActiveNormal, lastActiveSilent);
         }
     }
 
     private static final class ActiveState {
-        final Set<String> all;
+        final Set<String> normal;
         final Set<String> silent;
-        ActiveState(Set<String> all, Set<String> silent) { this.all = all; this.silent = silent; }
+        ActiveState(Set<String> normal, Set<String> silent) { this.normal = normal; this.silent = silent; }
     }
 
     private static volatile Set<String> lastActiveSilent = Collections.emptySet();
@@ -170,7 +168,7 @@ public class SummaryService extends NotificationListenerService {
 
     private ActiveState activeState() {
         loadPkgLabels();
-        Set<String> pkgs = new HashSet<>();
+        Set<String> normal = new HashSet<>();
         Set<String> silent = new HashSet<>();
         try {
             StatusBarNotification[] act = getActiveNotifications();
@@ -186,14 +184,15 @@ public class SummaryService extends NotificationListenerService {
                         continue;
                     }
                     String resolved = resolvePkg(s);
-                    pkgs.add(resolved);
                     if (isSilentKeepalive(s)) silent.add(resolved);
+                    else normal.add(resolved);
                 }
             }
         } catch (Throwable ignored) {
         }
+        lastActiveNormal = normal;
         lastActiveSilent = silent;
-        return new ActiveState(pkgs, silent);
+        return new ActiveState(normal, silent);
     }
 
     static boolean isSilentKeepalive(StatusBarNotification s) {
