@@ -48,6 +48,11 @@ The signed APK is written to `build/app.apk`.
 
 ## Changelog
 
+### 1.52 (versionCode 53)
+
+- **Restart System UI** now requests root (`su`) first and falls back to the module broadcast.
+- Folder notifications can now show heads-up popups (for example camera alerts); the heads-up notification returns to its folder after the popup.
+
 ### 1.51 (versionCode 52)
 
 - Re-applied the folder label height after SystemUI's `updateLimits()` so expanded folder children no longer clip long text.

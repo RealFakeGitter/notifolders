@@ -334,14 +334,29 @@ public class MainActivity extends Activity {
     }
 
     private void restartSystemUi() {
-        try {
-            Intent i = new Intent("io.github.realfakegitter.notifolders.ACTION_RESTART_SYSUI");
-            i.setPackage("com.android.systemui");
-            sendBroadcast(i);
-            Toast.makeText(this, "Restarting System UI…", Toast.LENGTH_SHORT).show();
-        } catch (Throwable t) {
-            Toast.makeText(this, "Could not ask System UI to restart", Toast.LENGTH_SHORT).show();
-        }
+        Toast.makeText(this, "Restarting System UI…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            boolean rootOk = false;
+            try {
+                Process p = Runtime.getRuntime().exec(
+                        new String[]{"su", "-c", "killall com.android.systemui"});
+                rootOk = p.waitFor() == 0;
+            } catch (Throwable ignored) {
+            }
+            if (!rootOk) {
+                try {
+                    Intent i = new Intent("io.github.realfakegitter.notifolders.ACTION_RESTART_SYSUI");
+                    i.setPackage("com.android.systemui");
+                    sendBroadcast(i);
+                } catch (Throwable ignored) {
+                }
+            }
+            final boolean success = rootOk;
+            runOnUiThread(() -> Toast.makeText(this,
+                    success ? "System UI restarted"
+                            : "Asked System UI to restart (root request failed)",
+                    Toast.LENGTH_SHORT).show());
+        }, "notifolders-restart-sysui").start();
     }
 
     private void startBackupSave() {

@@ -296,11 +296,13 @@ public class ModuleMain extends XposedModule {
         }
 
         // 3. Prevent SystemUI from promoting assigned notifications out of their folder into
-        //    top-level standalone rows (conversations / People section, heads-up, ongoing, unseen).
+        //    top-level standalone rows (conversations / People section, ongoing, unseen).
+        //    HeadsUpCoordinator is deliberately left alone: letting it promote an alerting
+        //    notification while it is heads-up is what shows popups (e.g. camera alerts) even
+        //    when the app belongs to a folder; it returns to the folder after the popup ends.
         try {
             String[] promoters = {
                     "com.android.systemui.statusbar.notification.collection.coordinator.ConversationCoordinator$notificationPromoter$1",
-                    "com.android.systemui.statusbar.notification.collection.coordinator.HeadsUpCoordinator$mNotifPromoter$1",
                     "com.android.systemui.statusbar.notification.collection.coordinator.ColorizedFgsCoordinator$1",
                     "com.android.systemui.statusbar.notification.collection.coordinator.LockScreenMinimalismCoordinator$unseenNotifPromoter$1"
             };
