@@ -61,6 +61,9 @@ public class ModuleMain extends XposedModule {
     private static final String GROUP_PREFIX = "nf:";
     private static final String SYSTEMUI = "com.android.systemui";
     private static final String LABEL_TAG = "nf_app_label";
+    // SystemUI caps an expanded group at 8 children. Folder groups may show more; 64 covers
+    // large folders while keeping the number of inflated rows (and memory use) bounded.
+    private static final int FOLDER_MAX_VISIBLE = 64;
 
     private static final class FolderInfo {
         final String groupName; // "nf:<id>"
@@ -100,8 +103,14 @@ public class ModuleMain extends XposedModule {
     private final Set<String> loggedMapped = Collections.synchronizedSet(new HashSet<>());
     private final Set<String> loggedDecorate = Collections.synchronizedSet(new HashSet<>());
     private final Set<String> loggedTransparency = Collections.synchronizedSet(new HashSet<>());
+    private final Set<String> loggedCapError = Collections.synchronizedSet(new HashSet<>());
+    private final java.util.concurrent.atomic.AtomicBoolean loggedCutoffRaised =
+            new java.util.concurrent.atomic.AtomicBoolean();
+    private final java.util.concurrent.atomic.AtomicBoolean loggedCapExtended =
+            new java.util.concurrent.atomic.AtomicBoolean();
     private final Map<String, java.lang.ref.WeakReference<View>> folderSummaryRows =
             new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Method> reflectedMethods = new ConcurrentHashMap<>();
 
     private volatile boolean installed;
     private volatile boolean restartReceiverRegistered;
@@ -571,6 +580,146 @@ public class ModuleMain extends XposedModule {
             log(Log.INFO, TAG, "hooked ViewState.applyToView (transparency)");
         } catch (Throwable t) {
             log(Log.WARN, TAG, "ViewState transparency hook failed: " + t);
+        }
+
+        // 4e. Let Notifolders folder groups show more than SystemUI's hard-coded 8-child cap.
+        //     Everything stays stock for normal groups and while a folder is collapsed. Only an
+        //     expanded folder group gets the higher limit; every hook is passive and falls back
+        //     to stock behavior on any error.
+        try {
+            Class<?> ncc = Class.forName(
+                    "com.android.systemui.statusbar.notification.stack.NotificationChildrenContainer", false, cl);
+            Method maxVisible = ncc.getDeclaredMethod("getMaxAllowedVisibleChildren", boolean.class);
+            hook(maxVisible).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                try {
+                    // Both boolean modes are handled: false is the normal child cap and true is
+                    // SystemUI's overflow-indentation query in onMeasure. An expanded folder shows
+                    // every child, so neither should report an overflow position.
+                    if (isFolderExpandedContainer(chain.getThisObject())) {
+                        return Integer.valueOf(FOLDER_MAX_VISIBLE);
+                    }
+                } catch (Throwable t) {
+                    logCapError("folder cap max-visible failed", t);
+                }
+                return chain.proceed();
+            });
+            log(Log.INFO, TAG, "hooked NotificationChildrenContainer.getMaxAllowedVisibleChildren (folder cap)");
+        } catch (Throwable t) {
+            log(Log.WARN, TAG, "folder cap max-visible hook failed: " + t);
+        }
+        try {
+            Class<?> ncc = Class.forName(
+                    "com.android.systemui.statusbar.notification.stack.NotificationChildrenContainer", false, cl);
+            Method onMeasure = ncc.getDeclaredMethod("onMeasure", int.class, int.class);
+            hook(onMeasure).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object res = chain.proceed();
+                try {
+                    Object self = chain.getThisObject();
+                    if (isFolderExpandedContainer(self)) {
+                        extendFolderMeasure(self, (Integer) chain.getArg(0), (Integer) chain.getArg(1));
+                    }
+                } catch (Throwable t) {
+                    logCapError("folder cap onMeasure failed", t);
+                }
+                return res;
+            });
+            log(Log.INFO, TAG, "hooked NotificationChildrenContainer.onMeasure (folder cap)");
+        } catch (Throwable t) {
+            log(Log.WARN, TAG, "folder cap onMeasure hook failed: " + t);
+        }
+        try {
+            Class<?> ncc = Class.forName(
+                    "com.android.systemui.statusbar.notification.stack.NotificationChildrenContainer", false, cl);
+            Method onLayout = ncc.getDeclaredMethod("onLayout",
+                    boolean.class, int.class, int.class, int.class, int.class);
+            hook(onLayout).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object res = chain.proceed();
+                try {
+                    Object self = chain.getThisObject();
+                    if (isFolderExpandedContainer(self)) extendFolderLayout(self);
+                } catch (Throwable t) {
+                    logCapError("folder cap onLayout failed", t);
+                }
+                return res;
+            });
+            log(Log.INFO, TAG, "hooked NotificationChildrenContainer.onLayout (folder cap)");
+        } catch (Throwable t) {
+            log(Log.WARN, TAG, "folder cap onLayout hook failed: " + t);
+        }
+        try {
+            Class<?> ncc = Class.forName(
+                    "com.android.systemui.statusbar.notification.stack.NotificationChildrenContainer", false, cl);
+            Method maxContent = ncc.getDeclaredMethod("getMaxContentHeight");
+            hook(maxContent).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object res = chain.proceed();
+                try {
+                    Object self = chain.getThisObject();
+                    if (res instanceof Integer && isFolderExpandedContainer(self)) {
+                        return Integer.valueOf(extendFolderMaxContent(self, (Integer) res));
+                    }
+                } catch (Throwable t) {
+                    logCapError("folder cap getMaxContentHeight failed", t);
+                }
+                return res;
+            });
+            log(Log.INFO, TAG, "hooked NotificationChildrenContainer.getMaxContentHeight (folder cap)");
+        } catch (Throwable t) {
+            log(Log.WARN, TAG, "folder cap getMaxContentHeight hook failed: " + t);
+        }
+
+        // 4e-bind. SystemUI normally inflates only the first mChildBindCutoff children of a
+        //         group (the rest get freeable/empty bind params) and its value is read directly
+        //         from the field. Raise it only around folder-group preparation so children beyond
+        //         8 have real content views when the folder is expanded. Other groups stay stock.
+        try {
+            Class<?> pc = Class.forName(
+                    "com.android.systemui.statusbar.notification.collection.coordinator.PreparationCoordinator", false, cl);
+            Method inflateGroup = null;
+            for (Method m : pc.getDeclaredMethods()) {
+                if (m.getName().equals("inflateRequiredGroupViews")
+                        && m.getParameterTypes().length == 1) {
+                    inflateGroup = m;
+                    break;
+                }
+            }
+            if (inflateGroup == null) throw new NoSuchMethodException("PreparationCoordinator.inflateRequiredGroupViews");
+            hook(inflateGroup).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object self = chain.getThisObject();
+                if (self == null) return chain.proceed();
+                synchronized (self) {
+                    int oldCutoff = 0;
+                    boolean raised = false;
+                    try {
+                        if (isFolderGroupEntry(chain.getArg(0))) {
+                            oldCutoff = intField(self, "mChildBindCutoff");
+                            if (oldCutoff > 0 && oldCutoff < FOLDER_MAX_VISIBLE) {
+                                if (setFinalIntField(self, "mChildBindCutoff", FOLDER_MAX_VISIBLE)) {
+                                    raised = true;
+                                    if (loggedCutoffRaised.compareAndSet(false, true)) {
+                                        log(Log.INFO, TAG, "folder cap: raised child bind cutoff "
+                                                + oldCutoff + " -> " + FOLDER_MAX_VISIBLE);
+                                    }
+                                } else if (loggedCapError.add("folder cap prepare cutoff write")) {
+                                    log(Log.WARN, TAG, "folder cap: could not raise mChildBindCutoff");
+                                }
+                            }
+                        }
+                    } catch (Throwable t) {
+                        logCapError("folder cap prepare setup failed", t);
+                        raised = false;
+                    }
+                    try {
+                        return chain.proceed();
+                    } finally {
+                        if (raised && !setFinalIntField(self, "mChildBindCutoff", oldCutoff)) {
+                            logCapError("folder cap prepare restore failed", new IllegalStateException("mChildBindCutoff restore"));
+                        }
+                    }
+                }
+            });
+            log(Log.INFO, TAG, "hooked PreparationCoordinator.inflateRequiredGroupViews (folder cap)");
+        } catch (Throwable t) {
+            log(Log.WARN, TAG, "folder cap prepare hook failed: " + t);
         }
 
         log(Log.INFO, TAG, "hook installation done");
@@ -1733,6 +1882,225 @@ public class ModuleMain extends XposedModule {
         if (sbn == null || !PKG.equals(sbn.getPackageName())) return;
         if (folderIdOf(sbn.getNotification()) == null) return;
         applyTransparency(row, sbn);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Folder group child cap (expanded folders only)
+    // ---------------------------------------------------------------------------------------
+
+    private void logCapError(String where, Throwable t) {
+        if (loggedCapError.add(where)) log(Log.WARN, TAG, where, t);
+    }
+
+    private static boolean isFolderSummarySbn(StatusBarNotification sbn) {
+        return sbn != null && PKG.equals(sbn.getPackageName())
+                && folderIdOf(sbn.getNotification()) != null;
+    }
+
+    private static boolean isFolderSummaryContainer(Object ncc) {
+        if (ncc == null) return false;
+        Object row = getField(ncc, "mContainingNotification");
+        return row != null && isFolderSummarySbn(rowSbn(row));
+    }
+
+    private static boolean isFolderExpandedContainer(Object ncc) {
+        if (!isFolderSummaryContainer(ncc)) return false;
+        Object row = getField(ncc, "mContainingNotification");
+        if (row == null) return false;
+        // Mirror the stock non-bundle expansion gate. A minimized/low-priority summary is not
+        // treated as expanded (so heads-up/minimized folders keep stock limits), and a folder
+        // only receives the raised cap while its children are expanded or it is being swiped open.
+        boolean minimized = Boolean.TRUE.equals(getField(ncc, "mIsMinimized"));
+        if (minimized) {
+            Object expanded = invokeCached(row, "isExpanded",
+                    new Class<?>[]{boolean.class}, Boolean.FALSE);
+            if (!Boolean.TRUE.equals(expanded)) return false;
+        }
+        boolean childrenExpanded = Boolean.TRUE.equals(getField(ncc, "mChildrenExpanded"))
+                || Boolean.TRUE.equals(getField(row, "mChildrenExpanded"));
+        boolean swiping = Boolean.TRUE.equals(getField(ncc, "mIsUserSwipingToExpandRow"))
+                || Boolean.TRUE.equals(getField(row, "mIsUserSwipingToExpandRow"));
+        return childrenExpanded || swiping || callBoolean(row, "isGroupExpanded");
+    }
+
+    private static boolean isFolderGroupEntry(Object group) {
+        if (group == null) return false;
+        Object summary = getField(group, "mSummary");
+        if (summary == null) summary = invokeNoArg(group, "getRepresentativeEntry");
+        if (summary == null) return false;
+        return isFolderSummarySbn(entrySbn(summary));
+    }
+
+    private static Method findMethod(Class<?> c, String name, Class<?>... paramTypes) {
+        while (c != null) {
+            try {
+                Method m = c.getDeclaredMethod(name, paramTypes);
+                m.setAccessible(true);
+                return m;
+            } catch (NoSuchMethodException e) {
+                c = c.getSuperclass();
+            } catch (Throwable t) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static Object invokeCached(Object o, String name, Class<?>[] paramTypes, Object... args) {
+        if (o == null) return null;
+        try {
+            StringBuilder key = new StringBuilder(o.getClass().getName()).append('#').append(name);
+            if (paramTypes != null) {
+                for (Class<?> p : paramTypes) key.append('#').append(p.getName());
+            }
+            String k = key.toString();
+            Method m = reflectedMethods.get(k);
+            if (m == null) {
+                m = findMethod(o.getClass(), name, paramTypes == null ? new Class<?>[0] : paramTypes);
+                if (m == null) return null;
+                reflectedMethods.put(k, m);
+            }
+            return m.invoke(o, args);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static boolean setIntField(Object o, String name, int value) {
+        if (o == null) return false;
+        try {
+            Field f = findField(o.getClass(), name);
+            if (f == null) return false;
+            f.setAccessible(true);
+            f.setInt(o, value);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** Set an int field, falling back to Unsafe for SystemUI's final mChildBindCutoff field. */
+    private static boolean setFinalIntField(Object o, String name, int value) {
+        if (o == null) return false;
+        Field f = findField(o.getClass(), name);
+        if (f == null) return false;
+        try {
+            f.setAccessible(true);
+            f.setInt(o, value);
+            return true;
+        } catch (Throwable ignored) {
+        }
+        try {
+            Class<?> uc = Class.forName("sun.misc.Unsafe");
+            Field uf = uc.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            Method offsetM = uc.getMethod("objectFieldOffset", Field.class);
+            Method putIntM = uc.getMethod("putInt", Object.class, long.class, int.class);
+            long offset = ((Number) offsetM.invoke(unsafe, f)).longValue();
+            putIntM.invoke(unsafe, o, offset, value);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static int childHeightForMaxContent(Object child) {
+        if (child == null) return 0;
+        try {
+            Object expanded = invokeCached(child, "isExpanded",
+                    new Class<?>[]{boolean.class}, Boolean.TRUE);
+            if (Boolean.TRUE.equals(expanded)) {
+                Object h = invokeCached(child, "getMaxExpandHeight", new Class<?>[0]);
+                if (h instanceof Number) return ((Number) h).intValue();
+            }
+            Object layout = invokeCached(child, "getShowingLayout", new Class<?>[0]);
+            if (layout != null) {
+                Object h = invokeCached(layout, "getMinHeight",
+                        new Class<?>[]{boolean.class}, Boolean.TRUE);
+                if (h instanceof Number) return ((Number) h).intValue();
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
+    }
+
+    private void extendFolderMeasure(Object ncc, int widthMeasureSpec, int heightMeasureSpec) {
+        Object listObj = getField(ncc, "mAttachedChildren");
+        if (!(listObj instanceof List)) return;
+        List<?> children = (List<?>) listObj;
+        int count = Math.min(children.size(), FOLDER_MAX_VISIBLE);
+        if (count <= 8) return;
+        if (loggedCapExtended.compareAndSet(false, true)) {
+            log(Log.INFO, TAG, "folder cap: extending measure to " + count + " children");
+        }
+        int height = intField(ncc, "mRealHeight");
+        if (height <= 0) return;
+        Object divObj = getField(ncc, "mDividers");
+        List<?> dividers = divObj instanceof List ? (List<?>) divObj : null;
+        int heightMode = View.MeasureSpec.getMode(heightMeasureSpec);
+        int size = View.MeasureSpec.getSize(heightMeasureSpec);
+        int newHeightSpec = heightMeasureSpec;
+        if (heightMode == View.MeasureSpec.EXACTLY || heightMode == View.MeasureSpec.AT_MOST) {
+            newHeightSpec = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.AT_MOST);
+        }
+        int dividerHeight = intField(ncc, "mDividerHeight");
+        int dividerSpec = View.MeasureSpec.makeMeasureSpec(dividerHeight, View.MeasureSpec.EXACTLY);
+        for (int i = 8; i < count; i++) {
+            Object childObj = children.get(i);
+            if (!(childObj instanceof View)) continue;
+            View child = (View) childObj;
+            child.measure(widthMeasureSpec, newHeightSpec);
+            if (dividers != null && i < dividers.size() && dividers.get(i) instanceof View) {
+                ((View) dividers.get(i)).measure(widthMeasureSpec, dividerSpec);
+            }
+            if (child.getVisibility() != View.GONE) {
+                height += child.getMeasuredHeight() + dividerHeight;
+            }
+        }
+        setIntField(ncc, "mRealHeight", height);
+        int measuredHeight = heightMode == View.MeasureSpec.UNSPECIFIED
+                ? height : Math.min(height, size);
+        int width = View.MeasureSpec.getSize(widthMeasureSpec);
+        invokeCached(ncc, "setMeasuredDimension",
+                new Class<?>[]{int.class, int.class}, width, measuredHeight);
+    }
+
+    private void extendFolderLayout(Object ncc) {
+        Object listObj = getField(ncc, "mAttachedChildren");
+        if (!(listObj instanceof List)) return;
+        List<?> children = (List<?>) listObj;
+        int count = Math.min(children.size(), FOLDER_MAX_VISIBLE);
+        if (count <= 8) return;
+        Object divObj = getField(ncc, "mDividers");
+        List<?> dividers = divObj instanceof List ? (List<?>) divObj : null;
+        View container = (View) ncc;
+        int width = container.getWidth();
+        int dividerHeight = intField(ncc, "mDividerHeight");
+        for (int i = 8; i < count; i++) {
+            Object childObj = children.get(i);
+            if (childObj instanceof View) {
+                View child = (View) childObj;
+                child.layout(0, 0, child.getMeasuredWidth(), child.getMeasuredHeight());
+            }
+            if (dividers != null && i < dividers.size() && dividers.get(i) instanceof View) {
+                ((View) dividers.get(i)).layout(0, 0, width, dividerHeight);
+            }
+        }
+    }
+
+    private int extendFolderMaxContent(Object ncc, int base) {
+        Object listObj = getField(ncc, "mAttachedChildren");
+        if (!(listObj instanceof List)) return base;
+        List<?> children = (List<?>) listObj;
+        int count = Math.min(children.size(), FOLDER_MAX_VISIBLE);
+        if (count <= 8) return base;
+        int dividerHeight = intField(ncc, "mDividerHeight");
+        long total = base;
+        for (int i = 8; i < count; i++) {
+            total += childHeightForMaxContent(children.get(i)) + dividerHeight;
+        }
+        return total > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) total;
     }
 
     private static CharSequence loadAppName(Notification n, Context ctx) {

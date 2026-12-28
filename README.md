@@ -9,6 +9,7 @@ Notifolders groups notifications from chosen apps into collapsible folders in th
 
 - **Folder rows in the shade** — assigned app notifications appear inside their folder, including folders that currently contain only one notification.
 - **Mixed-app folders with app labels** — each child notification shows its app name above the title.
+- **Large folders** — expanded folders show all their notifications (up to 64) instead of stopping at SystemUI's 8-row limit.
 - **Per-folder transparency** — 0–100% transparency per folder; expanding a partly transparent folder makes it solid while open and restores the fade on collapse.
 - **Silent / keep-running folder** — optional folder that holds background keepalive notifications from assigned apps, leaving alert-like notifications (calls, alarms, reminders, phone-ring alerts) outside it.
 - **Custom folder order** — reorder folders with ▲/▼ in Notifolders; the shade follows the configured order immediately.
@@ -47,6 +48,10 @@ The signed APK is written to `build/app.apk`.
 - `apk-extra/META-INF/xposed/` — LSPosed module metadata (`minApiVersion=101`, `targetApiVersion=102`, scope `com.android.systemui`).
 
 ## Changelog
+
+### 1.53 (versionCode 54)
+
+- Expanded folders can now show more than SystemUI's 8-child limit (up to 64 notifications) and scroll through them all. Normal notification groups and collapsed folders keep stock behavior, and any hook error falls back to stock.
 
 ### 1.52 (versionCode 53)
 
