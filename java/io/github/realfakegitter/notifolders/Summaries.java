@@ -34,6 +34,13 @@ public final class Summaries {
     public static final String CHANNEL_ID = "folders";
     public static final String GROUP_PREFIX = "nf:";
 
+    // v1.54 uses a fresh summary tag/id and anchor keys. NotificationManagerService's
+    // GroupHelper can permanently cache a removed app-group summary as "canceled" and then
+    // silently suppress every later re-post of the exact same package/tag/id/group key.
+    private static final String SUMMARY_TAG_PREFIX = "nfsum2:";
+    private static final String LEGACY_SUMMARY_TAG_PREFIX = "nfsum:";
+    private static final String ANCHOR_GEN = "v2";
+
     // last posted signature per folder id, so unchanged state does not re-post
     private static final Map<String, String> LAST = new HashMap<>();
     private static final Set<String> CLEARED_LEGACY = new HashSet<>();
@@ -91,50 +98,54 @@ public final class Summaries {
             }
             int count = inFolder.size();
             int nid = notificationId(f.id);
-            // New tag keeps our summaries out of keys NMS already rewrote in older builds.
-            String summaryTag = "nfsum:" + f.id;
-            String legacyTag = "nf:" + f.id;
+            String summaryTag = SUMMARY_TAG_PREFIX + f.id;
             if (CLEARED_LEGACY.add(f.id)) {
                 // Old builds used raw groups (and hidden anchors), which NotificationManagerService
                 // aggregated into g:Aggregate_AlertingSection. Remove those records for good.
-                nm.cancel(legacyTag, nid);
-                nm.cancel(ANCHOR_TAG_PREFIX + f.id, anchorNotificationId(f.id));
+                int oldNid = legacySummaryNotificationId(f.id);
+                nm.cancel("nf:" + f.id, oldNid);
+                nm.cancel(ANCHOR_TAG_PREFIX + f.id, legacyAnchorNotificationId(f.id));
+                // Also remove v1.53 summaries/anchors. If NMS already cached one as a canceled
+                // sparse-group summary, its anchor children must go too so the group can be
+                // rebuilt cleanly under the fresh v2 tag/id (see SUMMARY_TAG_PREFIX above).
+                nm.cancel(LEGACY_SUMMARY_TAG_PREFIX + f.id, oldNid);
+                for (int i = 0; i < ANCHOR_COUNT; i++) {
+                    nm.cancel(ANCHOR_TAG_PREFIX + f.id + ":" + i,
+                            legacyAnchorNotificationId(f.id, i));
+                }
             }
             boolean empty = count == 0;
             // Signature covers the full assignment too, so editing folders (even empty ones)
             // always re-posts the summary and makes the SystemUI module reload the new config.
-            String sig = "v11|" + folders.indexOf(f) + "|" + f.name + "|" + f.silentOnly + "|" + f.transparency + "|" + assigned + "|" + inFolder + "|" + empty;
+            String sig = "v12|" + folders.indexOf(f) + "|" + f.name + "|" + f.silentOnly + "|" + f.transparency + "|" + assigned + "|" + inFolder + "|" + empty;
             if (sig.equals(LAST.get(f.id))) continue;
             LAST.put(f.id, sig);
-            if (empty && ANCHORED.remove(f.id)) {
-                for (int i = 0; i < ANCHOR_COUNT; i++) {
-                    nm.cancel(ANCHOR_TAG_PREFIX + f.id + ":" + i, anchorNotificationId(f.id, i));
-                }
-            }
-            // Always post a summary, even for an empty folder. The module reads the empty
-            // marker (updating its config) and hides it, so the folder only appears once it has
-            // notifications, while new notifications are mapped correctly from the start.
-            // Use a real app group nf:<id> with the summary plus 3 hidden placeholder children.
-            // That keeps NotificationManagerService's GroupHelper from auto-grouping our own
-            // notifications into Aggregate_*Section (which rewrote keys and crashed SystemUI),
-            // while also keeping the group non-sparse (>=3 children). SystemUI hides the
-            // placeholders and supplies the folder grouping for the apps' notifications.
-            nm.notify(summaryTag, nid, build(app, f, inFolder, empty));
             if (empty) {
+                if (ANCHORED.remove(f.id)) {
+                    cancelAnchors(nm, f.id);
+                }
+                // Always post a summary, even for an empty folder. The module reads the empty
+                // marker (updating its config) and hides it, so the folder only appears once it
+                // has notifications, while new notifications are mapped correctly from the start.
+                nm.notify(summaryTag, nid, build(app, f, inFolder, true));
                 // The module captures the updated config when the summary is posted, then
                 // drops the empty marker. Cancel it right away so no stale summary lingers.
                 nm.cancel(summaryTag, nid);
-                if (ANCHORED.remove(f.id)) {
+            } else {
+                // Placeholders must exist BEFORE the summary is posted. NMS GroupHelper treats
+                // an app group whose summary has only 1-2 children as "sparse" and may cancel
+                // the summary as a duplicate/abuse case; it then caches that summary key as
+                // canceled and suppresses all future re-posts of it. With all 3 children already
+                // present, the group is never sparse (3 >= MIN_CHILD_COUNT_TO_AVOID_FORCE_GROUPING).
+                // SystemUI hides the placeholders and supplies the folder grouping for the apps'
+                // notifications.
+                if (ANCHORED.add(f.id)) {
+                    Notification anchor = buildAnchor(app, f);
                     for (int i = 0; i < ANCHOR_COUNT; i++) {
-                        nm.cancel(ANCHOR_TAG_PREFIX + f.id + ":" + i, anchorNotificationId(f.id, i));
+                        nm.notify(anchorTag(f.id, i), anchorNotificationId(f.id, i), anchor);
                     }
                 }
-            } else if (ANCHORED.add(f.id)) {
-                Notification anchor = buildAnchor(app, f);
-                for (int i = 0; i < ANCHOR_COUNT; i++) {
-                    nm.notify(ANCHOR_TAG_PREFIX + f.id + ":" + i,
-                            anchorNotificationId(f.id, i), anchor);
-                }
+                nm.notify(summaryTag, nid, build(app, f, inFolder, false));
             }
             android.util.Log.i("Notifolders", "posted folder summary nf:" + f.id + " '" + f.name
                     + "' apps=" + inFolder + (empty ? " (empty)" : ""));
@@ -148,12 +159,15 @@ public final class Summaries {
             LAST.remove(id);
             ANCHORED.remove(id);
             CLEARED_LEGACY.remove(id);
-            nm.cancel("nf:" + id, notificationId(id));
-            nm.cancel("nfsum:" + id, notificationId(id));
-            nm.cancel(ANCHOR_TAG_PREFIX + id, anchorNotificationId(id));
+            int oldNid = legacySummaryNotificationId(id);
+            nm.cancel("nf:" + id, oldNid);
+            nm.cancel(LEGACY_SUMMARY_TAG_PREFIX + id, oldNid);
+            nm.cancel(ANCHOR_TAG_PREFIX + id, legacyAnchorNotificationId(id));
             for (int i = 0; i < ANCHOR_COUNT; i++) {
-                nm.cancel(ANCHOR_TAG_PREFIX + id + ":" + i, anchorNotificationId(id, i));
+                nm.cancel(ANCHOR_TAG_PREFIX + id + ":" + i, legacyAnchorNotificationId(id, i));
             }
+            nm.cancel(SUMMARY_TAG_PREFIX + id, notificationId(id));
+            cancelAnchors(nm, id);
         }
     }
 
@@ -235,16 +249,34 @@ public final class Summaries {
         channelReady = true;
     }
 
+    private static void cancelAnchors(NotificationManager nm, String folderId) {
+        for (int i = 0; i < ANCHOR_COUNT; i++) {
+            nm.cancel(anchorTag(folderId, i), anchorNotificationId(folderId, i));
+        }
+    }
+
     public static int notificationId(String folderId) {
+        return (SUMMARY_TAG_PREFIX + folderId).hashCode() & 0x7fffffff;
+    }
+
+    private static int legacySummaryNotificationId(String folderId) {
         return ("nf:" + folderId).hashCode() & 0x7fffffff;
     }
 
-    public static int anchorNotificationId(String folderId) {
-        return ("nf-anchor:" + folderId).hashCode() & 0x7fffffff;
+    private static int legacyAnchorNotificationId(String folderId) {
+        return (ANCHOR_TAG_PREFIX + folderId).hashCode() & 0x7fffffff;
+    }
+
+    private static int legacyAnchorNotificationId(String folderId, int index) {
+        return (ANCHOR_TAG_PREFIX + folderId + ":" + index).hashCode() & 0x7fffffff;
+    }
+
+    private static String anchorTag(String folderId, int index) {
+        return ANCHOR_TAG_PREFIX + ANCHOR_GEN + ":" + folderId + ":" + index;
     }
 
     public static int anchorNotificationId(String folderId, int index) {
-        return ("nf-anchor:" + folderId + ":" + index).hashCode() & 0x7fffffff;
+        return anchorTag(folderId, index).hashCode() & 0x7fffffff;
     }
 
     /** Forget that a folder summary is posted, so the next refresh posts it again. */

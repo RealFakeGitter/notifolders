@@ -49,6 +49,10 @@ The signed APK is written to `build/app.apk`.
 
 ## Changelog
 
+### 1.54 (versionCode 55)
+
+- Fixed folder rows disappearing and their notifications spilling outside the folder (for example Entertainment and Silent). Folder placeholder anchors are now posted before the summary so Android's NotificationManagerService never treats a folder group as a sparse group, and summaries/anchors use fresh tags and IDs to recover folders whose summary was previously cached as canceled by NMS.
+
 ### 1.53 (versionCode 54)
 
 - Expanded folders can now show more than SystemUI's 8-child limit (up to 64 notifications) and scroll through them all. Normal notification groups and collapsed folders keep stock behavior, and any hook error falls back to stock.
