@@ -11,7 +11,7 @@ Notifolders groups notifications from chosen apps into collapsible folders in th
 - **Mixed-app folders with app labels** — each child notification shows its app name above the title.
 - **Large folders** — expanded folders show all their notifications (up to 64) instead of stopping at SystemUI's 8-row limit.
 - **Per-folder transparency** — 0–100% transparency per folder; expanding a partly transparent folder makes it solid while open and restores the fade on collapse.
-- **Silent / keep-running folder** — optional folder that holds background keepalive notifications from assigned apps, leaving alert-like notifications (calls, alarms, reminders, phone-ring alerts) outside it.
+- **Silent / keep-running folder** — optional folder that holds silent (low/min importance or flagged silent) and background keepalive notifications from assigned apps, leaving alert-like notifications (calls, alarms, reminders, phone-ring alerts) outside it.
 - **Custom folder order** — reorder folders with ▲/▼ in Notifolders; the shade follows the configured order immediately.
 - **Empty folders stay out of the shade** — folders with no visible notifications do not occupy space.
 - **Backup and restore** — save all folders, app assignments, transparency, Silent-folder and ordering settings to a JSON file and restore them later via the system file picker.
@@ -48,6 +48,10 @@ The signed APK is written to `build/app.apk`.
 - `apk-extra/META-INF/xposed/` — LSPosed module metadata (`minApiVersion=101`, `targetApiVersion=102`, scope `com.android.systemui`).
 
 ## Changelog
+
+### 1.55 (versionCode 56)
+
+- Silent folder now also catches low/min importance (soundless) notifications from assigned apps, even when the app does not mark them ongoing (for example TeraBox backup progress and completion). Alert-like notifications (calls, alarms, reminders, events, full-screen alerts) still stay outside the Silent folder.
 
 ### 1.54 (versionCode 55)
 

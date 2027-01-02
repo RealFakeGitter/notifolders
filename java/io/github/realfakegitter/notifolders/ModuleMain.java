@@ -1,6 +1,7 @@
 package io.github.realfakegitter.notifolders;
 
 import android.app.Notification;
+import android.app.NotificationManager;
 import android.content.res.ColorStateList;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -108,6 +109,12 @@ public class ModuleMain extends XposedModule {
             new java.util.concurrent.atomic.AtomicBoolean();
     private final java.util.concurrent.atomic.AtomicBoolean loggedCapExtended =
             new java.util.concurrent.atomic.AtomicBoolean();
+    private final ConcurrentHashMap<String, long[]> channelImportanceCache =
+            new ConcurrentHashMap<>();
+    private static final java.util.concurrent.atomic.AtomicBoolean loggedChannelQueryError =
+            new java.util.concurrent.atomic.AtomicBoolean();
+    private static volatile Object notificationService;
+    private static volatile Method getNotificationChannelMethod;
     private final Map<String, java.lang.ref.WeakReference<View>> folderSummaryRows =
             new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Method> reflectedMethods = new ConcurrentHashMap<>();
@@ -1048,26 +1055,73 @@ public class ModuleMain extends XposedModule {
         }
     }
 
-    private static boolean isAlertLike(Notification n) {
-        if (n == null) return false;
-        if (n.fullScreenIntent != null) return true;
-        String c = n.category;
-        return Notification.CATEGORY_ALARM.equals(c)
-                || Notification.CATEGORY_CALL.equals(c)
-                || Notification.CATEGORY_MISSED_CALL.equals(c)
-                || Notification.CATEGORY_REMINDER.equals(c)
-                || Notification.CATEGORY_EVENT.equals(c);
+    private static Object getNotificationService() throws Exception {
+        Object svc = notificationService;
+        if (svc != null) return svc;
+        synchronized (ModuleMain.class) {
+            svc = notificationService;
+            if (svc == null) {
+                Class<?> nm = Class.forName("android.app.NotificationManager");
+                Method getService = nm.getDeclaredMethod("getService");
+                getService.setAccessible(true);
+                svc = getService.invoke(null);
+                notificationService = svc;
+            }
+        }
+        return svc;
     }
 
-    private static boolean isSilentKeepalive(Notification n) {
-        if (n == null) return false;
-        int f = n.flags;
-        boolean service = (f & Notification.FLAG_FOREGROUND_SERVICE) != 0;
-        boolean ongoing = (f & Notification.FLAG_ONGOING_EVENT) != 0;
-        if (!service && !ongoing) return false;
-        // Phone rings, alarms and other alert-like ongoing notifications (e.g. Majic Tile's
-        // "Your phone is ringing" with a stop action) must stay visible outside a Silent folder.
-        return !isAlertLike(n);
+    private static Method getNotificationChannelMethod() throws Exception {
+        Method m = getNotificationChannelMethod;
+        if (m != null) return m;
+        synchronized (ModuleMain.class) {
+            m = getNotificationChannelMethod;
+            if (m == null) {
+                Class<?> inm = Class.forName("android.app.INotificationManager");
+                m = inm.getMethod("getNotificationChannel", String.class, int.class,
+                        String.class, String.class);
+                getNotificationChannelMethod = m;
+            }
+        }
+        return m;
+    }
+
+    /**
+     * Effective importance of a notification's channel. NotificationManagerService allows
+     * SystemUI to read any package's channel, but the public NotificationManager wrapper only
+     * exposes the caller's own channels, so use the binder interface directly (cached briefly).
+     */
+    private int channelImportance(StatusBarNotification sbn, Notification n) {
+        if (sbn == null || n == null) return NotificationManager.IMPORTANCE_UNSPECIFIED;
+        String pkg = sbn.getPackageName();
+        String channelId = n.getChannelId();
+        if (pkg == null || channelId == null || channelId.isEmpty()) {
+            return NotificationManager.IMPORTANCE_UNSPECIFIED;
+        }
+        int userId = sbn.getUserId();
+        String key = userId + "|" + pkg + "|" + channelId;
+        long now = android.os.SystemClock.elapsedRealtime();
+        long[] cached = channelImportanceCache.get(key);
+        if (cached != null && cached[0] > now) return (int) cached[1];
+        int importance = NotificationManager.IMPORTANCE_UNSPECIFIED;
+        try {
+            Object svc = getNotificationService();
+            if (svc != null) {
+                Object ch = getNotificationChannelMethod().invoke(svc,
+                        "com.android.systemui", userId, pkg, channelId);
+                if (ch != null) {
+                    Object v = ch.getClass().getMethod("getImportance").invoke(ch);
+                    if (v instanceof Integer) importance = (Integer) v;
+                }
+            }
+        } catch (Throwable t) {
+            if (loggedChannelQueryError.compareAndSet(false, true)) {
+                log(Log.WARN, TAG, "channel importance query failed: " + t);
+            }
+        }
+        if (channelImportanceCache.size() > 256) channelImportanceCache.clear();
+        channelImportanceCache.put(key, new long[]{now + 30_000L, importance});
+        return importance;
     }
 
     private static String substName(Notification n) {
@@ -1102,13 +1156,14 @@ public class ModuleMain extends XposedModule {
                 if (cand != null) resolved = cand;
             }
         }
-        boolean keepalive = isSilentKeepalive(n);
-        // Silent-only folder wins for keepalive notifications of any assigned app, while the
-        // app's normal notifications still go to its regular folder.
-        FolderInfo fi = keepalive ? pkgToSilentFolder.get(resolved) : null;
+        int importance = channelImportance(sbn, n);
+        boolean silent = SilentRules.isSilent(n, importance);
+        // Silent-only folder wins for silent / keep-running notifications of any assigned app,
+        // while the app's alerting notifications still go to its regular folder.
+        FolderInfo fi = silent ? pkgToSilentFolder.get(resolved) : null;
         if (fi == null) fi = pkgToFolder.get(resolved);
         if (fi == null) return null;
-        if (fi.silentOnly && !keepalive) return null;
+        if (fi.silentOnly && !silent) return null;
         if (n != null) demoteAppSummary(sbn);
         return folderGroupKey(sbn, fi.groupName);
     }

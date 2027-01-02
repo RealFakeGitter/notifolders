@@ -171,6 +171,13 @@ public class SummaryService extends NotificationListenerService {
         Set<String> normal = new HashSet<>();
         Set<String> silent = new HashSet<>();
         try {
+            NotificationListenerService.RankingMap rankingMap = null;
+            try {
+                rankingMap = getCurrentRanking();
+            } catch (Throwable ignored) {
+            }
+            NotificationListenerService.Ranking ranking =
+                    new NotificationListenerService.Ranking();
             StatusBarNotification[] act = getActiveNotifications();
             if (act != null) {
                 for (StatusBarNotification s : act) {
@@ -184,7 +191,16 @@ public class SummaryService extends NotificationListenerService {
                         continue;
                     }
                     String resolved = resolvePkg(s);
-                    if (isSilentKeepalive(s)) silent.add(resolved);
+                    int importance = android.app.NotificationManager.IMPORTANCE_UNSPECIFIED;
+                    if (rankingMap != null) {
+                        try {
+                            if (rankingMap.getRanking(s.getKey(), ranking)) {
+                                importance = ranking.getImportance();
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (SilentRules.isSilent(an, importance)) silent.add(resolved);
                     else normal.add(resolved);
                 }
             }
@@ -193,29 +209,6 @@ public class SummaryService extends NotificationListenerService {
         lastActiveNormal = normal;
         lastActiveSilent = silent;
         return new ActiveState(normal, silent);
-    }
-
-    static boolean isSilentKeepalive(StatusBarNotification s) {
-        try {
-            android.app.Notification n = s.getNotification();
-            if (n == null) return false;
-            int f = n.flags;
-            boolean service = (f & android.app.Notification.FLAG_FOREGROUND_SERVICE) != 0;
-            boolean ongoing = (f & android.app.Notification.FLAG_ONGOING_EVENT) != 0;
-            if (!service && !ongoing) return false;
-            // Alert-like ongoing notifications (phone ring/alarm with a stop action) are not
-            // background keepalives and belong outside the Silent folder.
-            if (n.fullScreenIntent != null) return false;
-            String c = n.category;
-            if (android.app.Notification.CATEGORY_ALARM.equals(c)
-                    || android.app.Notification.CATEGORY_CALL.equals(c)
-                    || android.app.Notification.CATEGORY_MISSED_CALL.equals(c)
-                    || android.app.Notification.CATEGORY_REMINDER.equals(c)
-                    || android.app.Notification.CATEGORY_EVENT.equals(c)) return false;
-            return true;
-        } catch (Throwable ignored) {
-            return false;
-        }
     }
 
     public static boolean isConnected() {
